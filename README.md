@@ -12,7 +12,7 @@ See the [GitHub Releases page](https://github.com/YO-its-raj/rusty-play/releases
 
 ## Source
 
-[Version 0.1.0 source archive](Rusty-Play-0.1.0-Source.zip) contains the complete four-crate Cargo workspace, exact dependency lockfile, original UI and theme, update checker, Supabase SQL migration, tests and native build scripts. Extract it to develop with the instructions in its README and docs/BUILD.md. No third-party commercial music app code or copyrighted media is bundled.
+[Version 0.1.0 source archive](Rusty-Play-0.1.0-Source-r2.zip) contains the complete four-crate Cargo workspace, exact dependency lockfile, original UI and theme, update checker, Supabase SQL migration, tests and native build scripts. Extract it to develop with the instructions in its README and docs/BUILD.md. No third-party commercial music app code or copyrighted media is bundled.
 
 ## Updates
 
