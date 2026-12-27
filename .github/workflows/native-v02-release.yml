@@ -1,0 +1,325 @@
+name: Rusty Play 0.2.0 native prerelease
+# Deliberate repository-specific release of source with a pinned archive digest.
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/native-v02-release.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rusty-play-native-v0.2.0
+  cancel-in-progress: false
+
+env:
+  SOURCE_URL: https://raw.githubusercontent.com/YO-its-raj/rusty-play/05281cb62f5aa3e61f6ca91346e94e88ad497841/Rusty-Play-0.2.0-Source.zip
+  SOURCE_SHA256: "8f2b236beb99188e98f073452bfb04e6fc6d8577f305a09a071e752d0d3819b2"
+  RELEASE_TAG: v0.2.0
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  windows-x64:
+    if: github.repository == 'YO-its-raj/rusty-play' && github.ref == 'refs/heads/main'
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fetch exact public source archive
+        shell: python
+        run: |
+          import hashlib, os, pathlib, re, shutil, stat, urllib.request, zipfile
+          expected = os.environ["SOURCE_SHA256"]
+          if not re.fullmatch(r"[0-9a-f]{64}", expected):
+              raise SystemExit("Source SHA256 must be pinned before running")
+          archive = pathlib.Path("Rusty-Play-0.2.0-Source.zip")
+          digest = hashlib.sha256()
+          with urllib.request.urlopen(os.environ["SOURCE_URL"], timeout=180) as response, archive.open("wb") as f:
+              while chunk := response.read(1024 * 1024):
+                  digest.update(chunk)
+                  f.write(chunk)
+          if digest.hexdigest() != expected:
+              raise SystemExit("Public source archive SHA256 mismatch")
+          with zipfile.ZipFile(archive) as z:
+              members = z.infolist()
+              for entry in members:
+                  p = pathlib.PurePosixPath(entry.filename)
+                  if not p.parts or p.parts[0] != "rusty-play" or ".." in p.parts or "\\" in entry.filename or ":" in entry.filename or stat.S_ISLNK(entry.external_attr >> 16):
+                      raise SystemExit("Unexpected archive path/entry")
+              if sum(x.file_size for x in members) > 300 * 1024 * 1024 or z.testzip() is not None:
+                  raise SystemExit("Archive size or integrity gate failed")
+              z.extractall(".")
+          os.rename("rusty-play", "source")
+          for name in ("Cargo.toml", "Cargo.lock", "scripts/build_native.py", "scripts/third_party_notices.py"):
+              if not (pathlib.Path("source") / name).is_file():
+                  raise SystemExit("Required source file absent: " + name)
+      - name: Install pinned compiler
+        working-directory: source
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustc --version
+      - name: Fetch and verify Dioxus CLI 0.7.10
+        working-directory: source
+        shell: pwsh
+        run: python scripts/install_dx.py --out "${{ runner.temp }}/rusty-dx"
+      - name: Run locked headless and synthetic tests
+        working-directory: source
+        shell: pwsh
+        run: |
+          cargo test --locked --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p core-audio --features decode,output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p provider-engine --features transport
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p cloud-sync --features realtime
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p app-ui --features network-ui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Bundle unsigned Windows preview and verify payload
+        working-directory: source
+        shell: pwsh
+        run: python scripts/build_native.py windows --release-artifact --dx "${{ runner.temp }}/rusty-dx/dx.exe" --out dist/windows
+      - name: Collect exact Windows target licenses and covered source
+        id: license_inventory
+        working-directory: source
+        shell: pwsh
+        run: python scripts/third_party_notices.py --manifest-path Cargo.toml --package app-ui --features desktop --target x86_64-pc-windows-msvc --out dist/windows/third-party --pinned-notices-only
+      - name: Record Windows license gate failure
+        if: ${{ always() && steps.license_inventory.outcome == 'failure' }}
+        working-directory: source
+        shell: python
+        run: |
+          from pathlib import Path
+          root = Path("dist/windows/third-party")
+          root.mkdir(parents=True, exist_ok=True)
+          (root / "CI-GATE-FAILED.txt").write_text("Target-specific notice/source audit failed. Native binaries are withheld; inspect RELEASE-BLOCKED.txt, inventory.json, and the job log. No release was published.\n", encoding="utf-8")
+      - name: Upload Windows license diagnostics only (no binaries)
+        if: ${{ always() && steps.license_inventory.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rusty-Play-Windows-License-Diagnostics
+          path: |
+            source/dist/windows/third-party/CI-GATE-FAILED.txt
+            source/dist/windows/third-party/RELEASE-BLOCKED.txt
+            source/dist/windows/third-party/inventory.json
+            source/dist/windows/third-party/NOTICE.txt
+            source/dist/windows/third-party/COVERED-SOURCE.txt
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: ${{ success() && steps.license_inventory.outcome == 'success' }}
+        with:
+          name: Rusty-Play-Windows-x64
+          path: source/dist/windows/
+          if-no-files-found: error
+          retention-days: 14
+
+  android-arm64:
+    if: github.repository == 'YO-its-raj/rusty-play' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Fetch exact public source archive
+        shell: python
+        run: |
+          import hashlib, os, pathlib, re, shutil, stat, urllib.request, zipfile
+          expected = os.environ["SOURCE_SHA256"]
+          if not re.fullmatch(r"[0-9a-f]{64}", expected):
+              raise SystemExit("Source SHA256 must be pinned before running")
+          archive = pathlib.Path("Rusty-Play-0.2.0-Source.zip")
+          digest = hashlib.sha256()
+          with urllib.request.urlopen(os.environ["SOURCE_URL"], timeout=180) as response, archive.open("wb") as f:
+              while chunk := response.read(1024 * 1024):
+                  digest.update(chunk)
+                  f.write(chunk)
+          if digest.hexdigest() != expected:
+              raise SystemExit("Public source archive SHA256 mismatch")
+          with zipfile.ZipFile(archive) as z:
+              members = z.infolist()
+              for entry in members:
+                  p = pathlib.PurePosixPath(entry.filename)
+                  if not p.parts or p.parts[0] != "rusty-play" or ".." in p.parts or "\\" in entry.filename or ":" in entry.filename or stat.S_ISLNK(entry.external_attr >> 16):
+                      raise SystemExit("Unexpected archive path/entry")
+              if sum(x.file_size for x in members) > 300 * 1024 * 1024 or z.testzip() is not None:
+                  raise SystemExit("Archive size or integrity gate failed")
+              z.extractall(".")
+          os.rename("rusty-play", "source")
+          for name in ("Cargo.toml", "Cargo.lock", "scripts/build_native.py", "scripts/third_party_notices.py"):
+              if not (pathlib.Path("source") / name).is_file():
+                  raise SystemExit("Required source file absent: " + name)
+      - name: Install pinned SDK, NDK and Rust target
+        working-directory: source
+        shell: bash
+        run: |
+          bash scripts/android_sdk_ci.sh
+          rustup toolchain install 1.101.0 --profile minimal --target aarch64-linux-android
+          rustc --version
+      - name: Fetch and verify Dioxus CLI 0.7.10
+        working-directory: source
+        shell: bash
+        run: python scripts/install_dx.py --out "${{ runner.temp }}/rusty-dx"
+      - name: Select signing mode (no secret values emitted)
+        id: signing
+        shell: python
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          import os
+          flags = [bool(os.environ.get(k)) for k in ("ANDROID_KEYSTORE_BASE64","ANDROID_KEYSTORE_PASSWORD","ANDROID_KEY_ALIAS","ANDROID_KEY_PASSWORD")]
+          if any(flags) and not all(flags):
+              raise SystemExit("Incomplete owner signing configuration; refusing to downgrade silently")
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:
+              f.write("owner=" + ("true" if all(flags) else "false") + "\n")
+      - name: Bundle versioned debug preview if owner key not configured
+        if: steps.signing.outputs.owner == 'false'
+        working-directory: source
+        shell: bash
+        run: python scripts/build_native.py android --release-artifact --dx "${{ runner.temp }}/rusty-dx/dx" --out dist/android
+      - name: Build unsigned nondebug APK for separate owner signing
+        if: steps.signing.outputs.owner == 'true'
+        working-directory: source
+        shell: bash
+        run: python scripts/build_native.py android --release-artifact --unsigned-android --dx "${{ runner.temp }}/rusty-dx/dx" --out dist/android
+      - name: Sign using owner secrets, verify, then discard keystore
+        if: steps.signing.outputs.owner == 'true'
+        working-directory: source
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: python scripts/sign_android.py --out dist/android
+      - name: Collect exact Android target licenses and covered source
+        id: license_inventory
+        working-directory: source
+        shell: bash
+        run: python scripts/third_party_notices.py --manifest-path Cargo.toml --package app-ui --features mobile --target aarch64-linux-android --out dist/android/third-party --pinned-notices-only
+      - name: Record Android license gate failure
+        if: ${{ always() && steps.license_inventory.outcome == 'failure' }}
+        working-directory: source
+        shell: python
+        run: |
+          from pathlib import Path
+          root = Path("dist/android/third-party")
+          root.mkdir(parents=True, exist_ok=True)
+          (root / "CI-GATE-FAILED.txt").write_text("Target-specific notice/source audit failed. Native binaries are withheld; inspect RELEASE-BLOCKED.txt, inventory.json, and the job log. No release was published.\n", encoding="utf-8")
+      - name: Upload Android license diagnostics only (no binaries)
+        if: ${{ always() && steps.license_inventory.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rusty-Play-Android-License-Diagnostics
+          path: |
+            source/dist/android/third-party/CI-GATE-FAILED.txt
+            source/dist/android/third-party/RELEASE-BLOCKED.txt
+            source/dist/android/third-party/inventory.json
+            source/dist/android/third-party/NOTICE.txt
+            source/dist/android/third-party/COVERED-SOURCE.txt
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: ${{ success() && steps.license_inventory.outcome == 'success' }}
+        with:
+          name: Rusty-Play-Android-arm64
+          path: source/dist/android/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-prerelease:
+    needs: [windows-x64, android-arm64]
+    if: github.repository == 'YO-its-raj/rusty-play' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fetch exact public source archive
+        shell: python
+        run: |
+          import hashlib, os, pathlib, re, shutil, stat, urllib.request, zipfile
+          expected = os.environ["SOURCE_SHA256"]
+          if not re.fullmatch(r"[0-9a-f]{64}", expected):
+              raise SystemExit("Source SHA256 must be pinned before running")
+          archive = pathlib.Path("Rusty-Play-0.2.0-Source.zip")
+          digest = hashlib.sha256()
+          with urllib.request.urlopen(os.environ["SOURCE_URL"], timeout=180) as response, archive.open("wb") as f:
+              while chunk := response.read(1024 * 1024):
+                  digest.update(chunk)
+                  f.write(chunk)
+          if digest.hexdigest() != expected:
+              raise SystemExit("Public source archive SHA256 mismatch")
+          with zipfile.ZipFile(archive) as z:
+              members = z.infolist()
+              for entry in members:
+                  p = pathlib.PurePosixPath(entry.filename)
+                  if not p.parts or p.parts[0] != "rusty-play" or ".." in p.parts or "\\" in entry.filename or ":" in entry.filename or stat.S_ISLNK(entry.external_attr >> 16):
+                      raise SystemExit("Unexpected archive path/entry")
+              if sum(x.file_size for x in members) > 300 * 1024 * 1024 or z.testzip() is not None:
+                  raise SystemExit("Archive size or integrity gate failed")
+              z.extractall(".")
+          os.rename("rusty-play", "source")
+          for name in ("Cargo.toml", "Cargo.lock", "scripts/build_native.py", "scripts/third_party_notices.py"):
+              if not (pathlib.Path("source") / name).is_file():
+                  raise SystemExit("Required source file absent: " + name)
+      - uses: actions/download-artifact@v4
+        with:
+          name: Rusty-Play-Windows-x64
+          path: verified/windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: Rusty-Play-Android-arm64
+          path: verified/android
+      - name: Reverify both native builds and stage release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          python source/scripts/release_manifest.py --windows verified/windows --android verified/android --source Rusty-Play-0.2.0-Source.zip --source-sha256 "$SOURCE_SHA256" --tag "$RELEASE_TAG" --out release-assets --notes release-notes.md
+      - name: Upload draft, independently check uploaded asset digests, publish preview
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Refuse overwriting any existing draft or release for this version.
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --title "Rusty Play 0.2.0 by Raj - Native Preview" --notes-file release-notes.md release-assets/*
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > drafts.json
+          python - <<'PYVERIFY'
+          import hashlib, json, os
+          from pathlib import Path
+          releases = json.load(open("drafts.json"))
+          found = [r for r in releases if r["tag_name"] == os.environ["RELEASE_TAG"] and r["draft"]]
+          if len(found) != 1:
+              raise SystemExit("Expected exactly one matching draft")
+          expected = {}
+          for p in Path("release-assets").iterdir():
+              digest = hashlib.sha256()
+              with p.open("rb") as f:
+                  while block := f.read(1024*1024):
+                      digest.update(block)
+              expected[p.name] = (p.stat().st_size, "sha256:" + digest.hexdigest())
+          got = {x["name"]:(x["size"], x.get("digest")) for x in found[0]["assets"]}
+          if expected != got:
+              raise SystemExit("Uploaded asset size/digest mismatch or digest missing; draft intentionally not published")
+          print("All uploaded draft assets verified.")
+          PYVERIFY
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=true --latest=false
