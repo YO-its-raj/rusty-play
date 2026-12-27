@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths:
       - .github/workflows/native-release.yml
-      - Rusty-Play-0.1.0-Source.zip
+      - Rusty-Play-0.1.0-Source-r2.zip
   workflow_dispatch:
 
 permissions:
@@ -16,9 +16,11 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SOURCE_URL: https://raw.githubusercontent.com/YO-its-raj/rusty-play/main/Rusty-Play-0.1.0-Source.zip
-  SOURCE_SHA256: "b9064fa04977158fde442784fe9b7a1bbee0d52bbee8f6156e02016eef5222ac"
+  SOURCE_URL: https://raw.githubusercontent.com/YO-its-raj/rusty-play/main/Rusty-Play-0.1.0-Source-r2.zip
+  SOURCE_SHA256: "4d5471738c44f59dc5d079ea6440b39f3328956d307ad866bb3134522c774303"
   RELEASE_TAG: v0.1.0
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: utf-8
 
 jobs:
   windows-x64:
@@ -87,10 +89,34 @@ jobs:
         shell: pwsh
         run: python scripts/build_native.py windows --release-artifact --dx "${{ runner.temp }}/rusty-dx/dx.exe" --out dist/windows
       - name: Collect exact Windows target licenses and covered source
+        id: license_inventory
         working-directory: source
         shell: pwsh
-        run: python scripts/third_party_notices.py --manifest-path Cargo.toml --package app-ui --features desktop --target x86_64-pc-windows-msvc --out dist/windows/third-party --fetch-missing-licenses
+        run: python scripts/third_party_notices.py --manifest-path Cargo.toml --package app-ui --features desktop --target x86_64-pc-windows-msvc --out dist/windows/third-party --pinned-notices-only
+      - name: Record Windows license gate failure
+        if: ${{ always() && steps.license_inventory.outcome == 'failure' }}
+        working-directory: source
+        shell: python
+        run: |
+          from pathlib import Path
+          root = Path("dist/windows/third-party")
+          root.mkdir(parents=True, exist_ok=True)
+          (root / "CI-GATE-FAILED.txt").write_text("Target-specific notice/source audit failed. Native binaries are withheld; inspect RELEASE-BLOCKED.txt, inventory.json, and the job log. No release was published.\n", encoding="utf-8")
+      - name: Upload Windows license diagnostics only (no binaries)
+        if: ${{ always() && steps.license_inventory.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rusty-Play-Windows-License-Diagnostics
+          path: |
+            source/dist/windows/third-party/CI-GATE-FAILED.txt
+            source/dist/windows/third-party/RELEASE-BLOCKED.txt
+            source/dist/windows/third-party/inventory.json
+            source/dist/windows/third-party/NOTICE.txt
+            source/dist/windows/third-party/COVERED-SOURCE.txt
+          if-no-files-found: error
+          retention-days: 14
       - uses: actions/upload-artifact@v4
+        if: ${{ success() && steps.license_inventory.outcome == 'success' }}
         with:
           name: Rusty-Play-Windows-x64
           path: source/dist/windows/
@@ -184,10 +210,34 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: python scripts/sign_android.py --out dist/android
       - name: Collect exact Android target licenses and covered source
+        id: license_inventory
         working-directory: source
         shell: bash
-        run: python scripts/third_party_notices.py --manifest-path Cargo.toml --package app-ui --features mobile --target aarch64-linux-android --out dist/android/third-party --fetch-missing-licenses
+        run: python scripts/third_party_notices.py --manifest-path Cargo.toml --package app-ui --features mobile --target aarch64-linux-android --out dist/android/third-party --pinned-notices-only
+      - name: Record Android license gate failure
+        if: ${{ always() && steps.license_inventory.outcome == 'failure' }}
+        working-directory: source
+        shell: python
+        run: |
+          from pathlib import Path
+          root = Path("dist/android/third-party")
+          root.mkdir(parents=True, exist_ok=True)
+          (root / "CI-GATE-FAILED.txt").write_text("Target-specific notice/source audit failed. Native binaries are withheld; inspect RELEASE-BLOCKED.txt, inventory.json, and the job log. No release was published.\n", encoding="utf-8")
+      - name: Upload Android license diagnostics only (no binaries)
+        if: ${{ always() && steps.license_inventory.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rusty-Play-Android-License-Diagnostics
+          path: |
+            source/dist/android/third-party/CI-GATE-FAILED.txt
+            source/dist/android/third-party/RELEASE-BLOCKED.txt
+            source/dist/android/third-party/inventory.json
+            source/dist/android/third-party/NOTICE.txt
+            source/dist/android/third-party/COVERED-SOURCE.txt
+          if-no-files-found: error
+          retention-days: 14
       - uses: actions/upload-artifact@v4
+        if: ${{ success() && steps.license_inventory.outcome == 'success' }}
         with:
           name: Rusty-Play-Android-arm64
           path: source/dist/android/
